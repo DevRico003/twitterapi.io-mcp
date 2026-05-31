@@ -30,8 +30,21 @@ class TwitterAPIContext:
     """Context for the Twitter API MCP server."""
     api_key: str
     client: httpx.AsyncClient
+    provider: str = "twitterapi"
     base_url: str = "https://api.twitterapi.io"
     cache_timeout: int = 3600  # Default: 1 hour
+
+    @property
+    def is_getxapi(self) -> bool:
+        """Return whether this context uses the GetXAPI provider."""
+        return self.provider == "getxapi"
+
+    @property
+    def headers(self) -> Dict[str, str]:
+        """Return headers for the configured Twitter data provider."""
+        if self.is_getxapi:
+            return {"Authorization": f"Bearer {self.api_key}"}
+        return {"x-api-key": self.api_key}
 
     async def get_tweet(self, tweet_id: str) -> Dict[str, Any]:
         """
@@ -48,7 +61,7 @@ class TwitterAPIContext:
         """
         response = await self.client.get(
             f"{self.base_url}/twitter/tweets",
-            headers={"x-api-key": self.api_key},
+            headers=self.headers,
             params={"tweet_ids": tweet_id}
         )
         response.raise_for_status()
@@ -69,7 +82,7 @@ class TwitterAPIContext:
         """
         response = await self.client.get(
             f"{self.base_url}/twitter/user/info",
-            headers={"x-api-key": self.api_key},
+            headers=self.headers,
             params={"userName": username}
         )
         response.raise_for_status()
@@ -91,7 +104,7 @@ class TwitterAPIContext:
         ids_str = ",".join(user_ids)
         response = await self.client.get(
             f"{self.base_url}/twitter/user/user_by_ids",
-            headers={"x-api-key": self.api_key},
+            headers=self.headers,
             params={"userIds": ids_str}
         )
         response.raise_for_status()
@@ -113,7 +126,7 @@ class TwitterAPIContext:
         """
         response = await self.client.get(
             f"{self.base_url}/twitter/user/tweets",
-            headers={"x-api-key": self.api_key},
+            headers=self.headers,
             params={"userName": username, "count": count}
         )
         response.raise_for_status()
@@ -135,7 +148,7 @@ class TwitterAPIContext:
         """
         response = await self.client.get(
             f"{self.base_url}/twitter/user/followers",
-            headers={"x-api-key": self.api_key},
+            headers=self.headers,
             params={"userName": username, "count": count}
         )
         response.raise_for_status()
@@ -157,7 +170,7 @@ class TwitterAPIContext:
         """
         response = await self.client.get(
             f"{self.base_url}/twitter/user/followings",
-            headers={"x-api-key": self.api_key},
+            headers=self.headers,
             params={"userName": username, "count": count}
         )
         response.raise_for_status()
@@ -192,7 +205,7 @@ class TwitterAPIContext:
             
         response = await self.client.get(
             f"{self.base_url}/twitter/user/mentions",
-            headers={"x-api-key": self.api_key},
+            headers=self.headers,
             params=params
         )
         response.raise_for_status()
@@ -224,7 +237,7 @@ class TwitterAPIContext:
 
         response = await self.client.get(
             f"{self.base_url}/twitter/tweet/advanced_search",
-            headers={"x-api-key": self.api_key},
+            headers=self.headers,
             params=params
         )
         response.raise_for_status()
@@ -246,7 +259,7 @@ class TwitterAPIContext:
         """
         response = await self.client.get(
             f"{self.base_url}/twitter/tweet/replies",
-            headers={"x-api-key": self.api_key},
+            headers=self.headers,
             params={"tweetId": tweet_id, "count": count}
         )
         response.raise_for_status()
@@ -268,7 +281,7 @@ class TwitterAPIContext:
         """
         response = await self.client.get(
             f"{self.base_url}/twitter/tweet/quotes",
-            headers={"x-api-key": self.api_key},
+            headers=self.headers,
             params={"tweetId": tweet_id, "count": count}
         )
         response.raise_for_status()
@@ -290,7 +303,7 @@ class TwitterAPIContext:
         """
         response = await self.client.get(
             f"{self.base_url}/twitter/tweet/retweeters",
-            headers={"x-api-key": self.api_key},
+            headers=self.headers,
             params={"tweetId": tweet_id, "count": count}
         )
         response.raise_for_status()
@@ -311,7 +324,7 @@ class TwitterAPIContext:
         """
         response = await self.client.get(
             f"{self.base_url}/twitter/tweet/thread_context",
-            headers={"x-api-key": self.api_key},
+            headers=self.headers,
             params={"tweetId": tweet_id}
         )
         response.raise_for_status()
@@ -333,7 +346,7 @@ class TwitterAPIContext:
         """
         response = await self.client.get(
             f"{self.base_url}/twitter/list/tweets",
-            headers={"x-api-key": self.api_key},
+            headers=self.headers,
             params={"listId": list_id, "count": count}
         )
         response.raise_for_status()
@@ -351,7 +364,7 @@ class TwitterAPIContext:
         """
         response = await self.client.get(
             f"{self.base_url}/twitter/trends",
-            headers={"x-api-key": self.api_key}
+            headers=self.headers
         )
         response.raise_for_status()
         return response.json()
@@ -367,31 +380,42 @@ async def twitter_lifespan(server: FastMCP) -> AsyncIterator[TwitterAPIContext]:
     Yields:
         TwitterAPIContext: The context containing the Twitter API client
     """
-    # Get the API key from environment variables
+    # Get the API key from environment variables. TwitterAPI.io remains the
+    # default provider when both keys are present.
+    provider = "twitterapi"
     api_key = os.getenv("TWITTER_API_KEY")
+    base_url = "https://api.twitterapi.io"
+
     if not api_key:
-        raise ValueError("TWITTER_API_KEY environment variable is required")
-    
+        provider = "getxapi"
+        api_key = os.getenv("GETXAPI_API_KEY")
+        base_url = os.getenv("GETXAPI_BASE_URL", "https://api.getxapi.com")
+
+    if not api_key:
+        raise ValueError("Set TWITTER_API_KEY or GETXAPI_API_KEY environment variable")
+
     # Create HTTP client with timeout and limits
     timeout = httpx.Timeout(30.0, connect=10.0)
     limits = httpx.Limits(max_keepalive_connections=5, max_connections=10)
-    
+
     try:
         async with httpx.AsyncClient(timeout=timeout, limits=limits) as client:
             # Test connection by making a simple API call
-            test_ctx = TwitterAPIContext(api_key=api_key, client=client)
+            test_ctx = TwitterAPIContext(api_key=api_key, client=client, provider=provider, base_url=base_url)
             try:
                 # Test with a known username (the Twitter API's own account)
                 await test_ctx.get_user("twitterapi")
-                print("TwitterAPI connection test successful")
+                print(f"{provider} connection test successful")
             except Exception as e:
-                print(f"TwitterAPI connection test failed: {str(e)}")
-                raise ValueError(f"Could not connect to TwitterAPI: {str(e)}")
-            
+                print(f"{provider} connection test failed: {str(e)}")
+                raise ValueError(f"Could not connect to {provider}: {str(e)}")
+
             # Create and yield the context
             yield TwitterAPIContext(
                 api_key=api_key,
-                client=client
+                client=client,
+                provider=provider,
+                base_url=base_url,
             )
     finally:
         # The AsyncClient is automatically cleaned up due to the context manager
