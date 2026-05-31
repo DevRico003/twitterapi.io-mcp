@@ -29,7 +29,7 @@ The server provides six essential Twitter data access tools:
 ## Prerequisites
 - Docker/Docker Desktop if running the MCP server as a container (recommended)
 - Python 3.10+ if running the MCP server directly
-- TwitterAPI.io API key
+- TwitterAPI.io API key or GetXAPI API key
 
 ## Installation
 
@@ -71,7 +71,14 @@ TRANSPORT=sse
 
 # TwitterAPI.io Configuration
 TWITTER_API_KEY=your_twitterapi_io_key
+
+# Optional GetXAPI Configuration
+# Used when TWITTER_API_KEY is not set.
+GETXAPI_API_KEY=your_getxapi_api_key
+GETXAPI_BASE_URL=https://api.getxapi.com
 ```
+
+Set either `TWITTER_API_KEY` or `GETXAPI_API_KEY`. TwitterAPI.io is used first when both are present.
 
 ## Running the Server
 
