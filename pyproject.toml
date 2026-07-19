@@ -1,7 +1,7 @@
 [project]
 name = "twitterapi-mcp"
 version = "0.1.4"
-description = "TwitterAPI.io MCP Server for AI assistant access to Twitter data"
+description = "TwitterAPI.io and Xquik MCP Server for AI assistant access to Twitter data"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [

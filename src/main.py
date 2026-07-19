@@ -17,12 +17,15 @@ import os
 
 from utils import format_tweet, format_user, format_tweet_list, format_trend
 
-# Load environment variables from the project root .env file
-project_root = Path(__file__).resolve().parent.parent
-dotenv_path = project_root / '.env'
 
-# Force override of existing environment variables
-load_dotenv(dotenv_path, override=True)
+def load_project_environment(project_root: Path) -> None:
+    """Load .env defaults without replacing deployment environment values."""
+    load_dotenv(project_root / ".env", override=False)
+
+
+# Load missing environment variables from the project root .env file.
+project_root = Path(__file__).resolve().parent.parent
+load_project_environment(project_root)
 
 # Create a dataclass for our application context
 @dataclass
@@ -30,8 +33,76 @@ class TwitterAPIContext:
     """Context for the Twitter API MCP server."""
     api_key: str
     client: httpx.AsyncClient
+    provider: str = "twitterapi"
     base_url: str = "https://api.twitterapi.io"
     cache_timeout: int = 3600  # Default: 1 hour
+
+    @property
+    def is_xquik(self) -> bool:
+        """Return whether this context uses the Xquik API."""
+        return self.provider == "xquik"
+
+    @property
+    def headers(self) -> Dict[str, str]:
+        """Return headers for the configured Twitter data provider."""
+        headers = {"x-api-key": self.api_key}
+        if self.is_xquik:
+            headers["xquik-api-contract"] = "2026-04-29"
+        return headers
+
+    def _normalize_user(self, user: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+        """Normalize Xquik user objects to the shape used by formatters."""
+        if not user:
+            return {}
+        if not self.is_xquik:
+            return user
+
+        normalized = dict(user)
+        normalized["userName"] = user.get("username") or user.get("userName")
+        normalized["isBlueVerified"] = user.get("verified", user.get("isBlueVerified", False))
+        normalized.setdefault("followers", user.get("followers", 0))
+        normalized.setdefault("following", user.get("following", 0))
+        normalized.setdefault("statusesCount", user.get("statusesCount", 0))
+        normalized.setdefault("mediaCount", user.get("mediaCount", 0))
+        return normalized
+
+    def _normalize_tweet(self, tweet: Dict[str, Any], author: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Normalize Xquik tweet objects to the shape used by formatters."""
+        if not self.is_xquik:
+            return tweet
+
+        normalized = dict(tweet)
+        normalized_author = self._normalize_user(author or tweet.get("author"))
+        normalized["author"] = normalized_author
+        normalized.setdefault("likeCount", tweet.get("likeCount", 0))
+        normalized.setdefault("retweetCount", tweet.get("retweetCount", 0))
+        normalized.setdefault("replyCount", tweet.get("replyCount", 0))
+        normalized.setdefault("quoteCount", tweet.get("quoteCount", 0))
+        return normalized
+
+    def _normalize_tweet_page(self, result: Dict[str, Any]) -> Dict[str, Any]:
+        """Normalize Xquik paginated tweet responses."""
+        if not self.is_xquik:
+            return result
+
+        tweets = [self._normalize_tweet(tweet) for tweet in result.get("tweets", [])]
+        return {
+            "tweets": tweets,
+            "has_next_page": result.get("has_next_page", result.get("has_more", False)),
+            "next_cursor": result.get("next_cursor", "")
+        }
+
+    def _normalize_user_page(self, result: Dict[str, Any]) -> Dict[str, Any]:
+        """Normalize Xquik paginated user responses."""
+        if not self.is_xquik:
+            return result
+
+        users = [self._normalize_user(user) for user in result.get("users", [])]
+        return {
+            "users": users,
+            "has_next_page": result.get("has_next_page", result.get("has_more", False)),
+            "next_cursor": result.get("next_cursor", "")
+        }
 
     async def get_tweet(self, tweet_id: str) -> Dict[str, Any]:
         """
@@ -46,9 +117,19 @@ class TwitterAPIContext:
         Raises:
             httpx.HTTPError: If the API request fails
         """
+        if self.is_xquik:
+            response = await self.client.get(
+                f"{self.base_url}/x/tweets/{tweet_id}",
+                headers=self.headers
+            )
+            response.raise_for_status()
+            result = response.json()
+            tweet = self._normalize_tweet(result.get("tweet", {}), result.get("author"))
+            return {"tweets": [tweet] if tweet else []}
+
         response = await self.client.get(
             f"{self.base_url}/twitter/tweets",
-            headers={"x-api-key": self.api_key},
+            headers=self.headers,
             params={"tweet_ids": tweet_id}
         )
         response.raise_for_status()
@@ -67,9 +148,17 @@ class TwitterAPIContext:
         Raises:
             httpx.HTTPError: If the API request fails
         """
+        if self.is_xquik:
+            response = await self.client.get(
+                f"{self.base_url}/x/users/{username}",
+                headers=self.headers
+            )
+            response.raise_for_status()
+            return {"data": self._normalize_user(response.json())}
+
         response = await self.client.get(
             f"{self.base_url}/twitter/user/info",
-            headers={"x-api-key": self.api_key},
+            headers=self.headers,
             params={"userName": username}
         )
         response.raise_for_status()
@@ -88,10 +177,18 @@ class TwitterAPIContext:
         Raises:
             httpx.HTTPError: If the API request fails
         """
+        if self.is_xquik:
+            users = []
+            for user_id in user_ids:
+                result = await self.get_user(user_id)
+                if result.get("data"):
+                    users.append(result["data"])
+            return {"users": users}
+
         ids_str = ",".join(user_ids)
         response = await self.client.get(
             f"{self.base_url}/twitter/user/user_by_ids",
-            headers={"x-api-key": self.api_key},
+            headers=self.headers,
             params={"userIds": ids_str}
         )
         response.raise_for_status()
@@ -111,9 +208,20 @@ class TwitterAPIContext:
         Raises:
             httpx.HTTPError: If the API request fails
         """
+        if self.is_xquik:
+            response = await self.client.get(
+                f"{self.base_url}/x/users/{username}/tweets",
+                headers=self.headers,
+                params={"includeReplies": False}
+            )
+            response.raise_for_status()
+            result = self._normalize_tweet_page(response.json())
+            result["tweets"] = result["tweets"][:count]
+            return result
+
         response = await self.client.get(
             f"{self.base_url}/twitter/user/tweets",
-            headers={"x-api-key": self.api_key},
+            headers=self.headers,
             params={"userName": username, "count": count}
         )
         response.raise_for_status()
@@ -133,9 +241,18 @@ class TwitterAPIContext:
         Raises:
             httpx.HTTPError: If the API request fails
         """
+        if self.is_xquik:
+            response = await self.client.get(
+                f"{self.base_url}/x/users/{username}/followers",
+                headers=self.headers,
+                params={"pageSize": count}
+            )
+            response.raise_for_status()
+            return self._normalize_user_page(response.json())
+
         response = await self.client.get(
             f"{self.base_url}/twitter/user/followers",
-            headers={"x-api-key": self.api_key},
+            headers=self.headers,
             params={"userName": username, "count": count}
         )
         response.raise_for_status()
@@ -155,9 +272,18 @@ class TwitterAPIContext:
         Raises:
             httpx.HTTPError: If the API request fails
         """
+        if self.is_xquik:
+            response = await self.client.get(
+                f"{self.base_url}/x/users/{username}/following",
+                headers=self.headers,
+                params={"pageSize": count}
+            )
+            response.raise_for_status()
+            return self._normalize_user_page(response.json())
+
         response = await self.client.get(
             f"{self.base_url}/twitter/user/followings",
-            headers={"x-api-key": self.api_key},
+            headers=self.headers,
             params={"userName": username, "count": count}
         )
         response.raise_for_status()
@@ -190,9 +316,23 @@ class TwitterAPIContext:
         if until_time:
             params["untilTime"] = until_time
             
+        if self.is_xquik:
+            xquik_params = {
+                "cursor": cursor,
+                "sinceTime": since_time,
+                "untilTime": until_time
+            }
+            response = await self.client.get(
+                f"{self.base_url}/x/users/{username}/mentions",
+                headers=self.headers,
+                params={key: value for key, value in xquik_params.items() if value}
+            )
+            response.raise_for_status()
+            return self._normalize_tweet_page(response.json())
+
         response = await self.client.get(
             f"{self.base_url}/twitter/user/mentions",
-            headers={"x-api-key": self.api_key},
+            headers=self.headers,
             params=params
         )
         response.raise_for_status()
@@ -222,9 +362,24 @@ class TwitterAPIContext:
         if cursor:
             params["cursor"] = cursor
 
+        if self.is_xquik:
+            xquik_params = {
+                "q": query,
+                "queryType": query_type,
+                "limit": count,
+                "cursor": cursor
+            }
+            response = await self.client.get(
+                f"{self.base_url}/x/tweets/search",
+                headers=self.headers,
+                params={key: value for key, value in xquik_params.items() if value}
+            )
+            response.raise_for_status()
+            return self._normalize_tweet_page(response.json())
+
         response = await self.client.get(
             f"{self.base_url}/twitter/tweet/advanced_search",
-            headers={"x-api-key": self.api_key},
+            headers=self.headers,
             params=params
         )
         response.raise_for_status()
@@ -244,9 +399,19 @@ class TwitterAPIContext:
         Raises:
             httpx.HTTPError: If the API request fails
         """
+        if self.is_xquik:
+            response = await self.client.get(
+                f"{self.base_url}/x/tweets/{tweet_id}/replies",
+                headers=self.headers
+            )
+            response.raise_for_status()
+            result = self._normalize_tweet_page(response.json())
+            result["tweets"] = result["tweets"][:count]
+            return result
+
         response = await self.client.get(
             f"{self.base_url}/twitter/tweet/replies",
-            headers={"x-api-key": self.api_key},
+            headers=self.headers,
             params={"tweetId": tweet_id, "count": count}
         )
         response.raise_for_status()
@@ -266,9 +431,19 @@ class TwitterAPIContext:
         Raises:
             httpx.HTTPError: If the API request fails
         """
+        if self.is_xquik:
+            response = await self.client.get(
+                f"{self.base_url}/x/tweets/{tweet_id}/quotes",
+                headers=self.headers
+            )
+            response.raise_for_status()
+            result = self._normalize_tweet_page(response.json())
+            result["tweets"] = result["tweets"][:count]
+            return result
+
         response = await self.client.get(
             f"{self.base_url}/twitter/tweet/quotes",
-            headers={"x-api-key": self.api_key},
+            headers=self.headers,
             params={"tweetId": tweet_id, "count": count}
         )
         response.raise_for_status()
@@ -288,9 +463,19 @@ class TwitterAPIContext:
         Raises:
             httpx.HTTPError: If the API request fails
         """
+        if self.is_xquik:
+            response = await self.client.get(
+                f"{self.base_url}/x/tweets/{tweet_id}/retweeters",
+                headers=self.headers
+            )
+            response.raise_for_status()
+            result = self._normalize_user_page(response.json())
+            result["users"] = result["users"][:count]
+            return result
+
         response = await self.client.get(
             f"{self.base_url}/twitter/tweet/retweeters",
-            headers={"x-api-key": self.api_key},
+            headers=self.headers,
             params={"tweetId": tweet_id, "count": count}
         )
         response.raise_for_status()
@@ -309,9 +494,24 @@ class TwitterAPIContext:
         Raises:
             httpx.HTTPError: If the API request fails
         """
+        if self.is_xquik:
+            response = await self.client.get(
+                f"{self.base_url}/x/tweets/{tweet_id}/thread",
+                headers=self.headers
+            )
+            response.raise_for_status()
+            tweets = self._normalize_tweet_page(response.json()).get("tweets", [])
+            main_index = next((index for index, tweet in enumerate(tweets) if str(tweet.get("id")) == str(tweet_id)), 0)
+            main_tweet = tweets[main_index] if tweets else None
+            return {
+                "before": tweets[:main_index],
+                "main_tweet": main_tweet,
+                "after": tweets[main_index + 1:] if tweets else []
+            }
+
         response = await self.client.get(
             f"{self.base_url}/twitter/tweet/thread_context",
-            headers={"x-api-key": self.api_key},
+            headers=self.headers,
             params={"tweetId": tweet_id}
         )
         response.raise_for_status()
@@ -331,9 +531,20 @@ class TwitterAPIContext:
         Raises:
             httpx.HTTPError: If the API request fails
         """
+        if self.is_xquik:
+            response = await self.client.get(
+                f"{self.base_url}/x/lists/{list_id}/tweets",
+                headers=self.headers
+            )
+            response.raise_for_status()
+            result = self._normalize_tweet_page(response.json())
+            result["tweets"] = result["tweets"][:count]
+            result["list_name"] = "X List"
+            return result
+
         response = await self.client.get(
             f"{self.base_url}/twitter/list/tweets",
-            headers={"x-api-key": self.api_key},
+            headers=self.headers,
             params={"listId": list_id, "count": count}
         )
         response.raise_for_status()
@@ -349,9 +560,17 @@ class TwitterAPIContext:
         Raises:
             httpx.HTTPError: If the API request fails
         """
+        if self.is_xquik:
+            response = await self.client.get(
+                f"{self.base_url}/x/trends",
+                headers=self.headers
+            )
+            response.raise_for_status()
+            return response.json()
+
         response = await self.client.get(
             f"{self.base_url}/twitter/trends",
-            headers={"x-api-key": self.api_key}
+            headers=self.headers
         )
         response.raise_for_status()
         return response.json()
@@ -367,10 +586,21 @@ async def twitter_lifespan(server: FastMCP) -> AsyncIterator[TwitterAPIContext]:
     Yields:
         TwitterAPIContext: The context containing the Twitter API client
     """
-    # Get the API key from environment variables
+    # Get the API key from environment variables. TwitterAPI.io remains the
+    # default provider when both keys are present.
+    provider = "twitterapi"
     api_key = os.getenv("TWITTER_API_KEY")
+    base_url = "https://api.twitterapi.io"
+    test_username = "twitterapi"
+
     if not api_key:
-        raise ValueError("TWITTER_API_KEY environment variable is required")
+        provider = "xquik"
+        api_key = os.getenv("XQUIK_API_KEY")
+        base_url = os.getenv("XQUIK_BASE_URL", "https://xquik.com/api/v1").rstrip("/")
+        test_username = os.getenv("XQUIK_TEST_USERNAME", "xquikcom")
+
+    if not api_key:
+        raise ValueError("TWITTER_API_KEY or XQUIK_API_KEY environment variable is required")
     
     # Create HTTP client with timeout and limits
     timeout = httpx.Timeout(30.0, connect=10.0)
@@ -379,19 +609,26 @@ async def twitter_lifespan(server: FastMCP) -> AsyncIterator[TwitterAPIContext]:
     try:
         async with httpx.AsyncClient(timeout=timeout, limits=limits) as client:
             # Test connection by making a simple API call
-            test_ctx = TwitterAPIContext(api_key=api_key, client=client)
+            test_ctx = TwitterAPIContext(
+                api_key=api_key,
+                client=client,
+                provider=provider,
+                base_url=base_url
+            )
             try:
-                # Test with a known username (the Twitter API's own account)
-                await test_ctx.get_user("twitterapi")
-                print("TwitterAPI connection test successful")
+                # Test with a known username for the selected provider.
+                await test_ctx.get_user(test_username)
+                print(f"{provider} connection test successful")
             except Exception as e:
-                print(f"TwitterAPI connection test failed: {str(e)}")
-                raise ValueError(f"Could not connect to TwitterAPI: {str(e)}")
+                print(f"{provider} connection test failed: {str(e)}")
+                raise ValueError(f"Could not connect to {provider}: {str(e)}")
             
             # Create and yield the context
             yield TwitterAPIContext(
                 api_key=api_key,
-                client=client
+                client=client,
+                provider=provider,
+                base_url=base_url
             )
     finally:
         # The AsyncClient is automatically cleaned up due to the context manager

@@ -1,12 +1,12 @@
 # TwitterAPI.io MCP Server
 Twitter Data Access Capabilities for AI Agents and AI Coding Assistants
 
-A powerful implementation of the Model Context Protocol (MCP) integrated with TwitterAPI.io for providing AI agents and AI coding assistants with advanced Twitter data access capabilities.
+A powerful implementation of the Model Context Protocol (MCP) integrated with TwitterAPI.io, with optional Xquik support, for providing AI agents and AI coding assistants with advanced Twitter data access capabilities.
 
 With this MCP server, you can access tweets, user profiles, and search functionality and then use that knowledge anywhere.
 
 ## Overview
-This MCP server provides tools that enable AI agents to access Twitter data through TwitterAPI.io's service, including retrieving tweets, user profiles, followers, and performing searches. It follows the best practices for building MCP servers.
+This MCP server provides tools that enable AI agents to access Twitter data through TwitterAPI.io or Xquik, including retrieving tweets, user profiles, followers, and performing searches. It follows the best practices for building MCP servers.
 
 ## Features
 - **Tweet Retrieval**: Get tweets by ID
@@ -29,14 +29,14 @@ The server provides six essential Twitter data access tools:
 ## Prerequisites
 - Docker/Docker Desktop if running the MCP server as a container (recommended)
 - Python 3.10+ if running the MCP server directly
-- TwitterAPI.io API key
+- TwitterAPI.io API key or Xquik API key
 
 ## Installation
 
 ### Using Docker (Recommended)
 1. Clone this repository:
 ```bash
-git clone https://github.com/yourusername/twitterapi.io-mcp.git
+git clone https://github.com/DevRico003/twitterapi.io-mcp.git
 cd twitterapi.io-mcp
 ```
 
@@ -50,7 +50,7 @@ docker build -t mcp/twitterapi-io --build-arg PORT=8051 .
 ### Using Python directly (no Docker)
 1. Clone this repository:
 ```bash
-git clone https://github.com/yourusername/twitterapi.io-mcp.git
+git clone https://github.com/DevRico003/twitterapi.io-mcp.git
 cd twitterapi.io-mcp
 ```
 
@@ -71,6 +71,11 @@ TRANSPORT=sse
 
 # TwitterAPI.io Configuration
 TWITTER_API_KEY=your_twitterapi_io_key
+
+# Optional Xquik Configuration
+# Used when TWITTER_API_KEY is not set.
+XQUIK_API_KEY=your_xquik_api_key
+XQUIK_BASE_URL=https://xquik.com/api/v1
 ```
 
 ## Running the Server
@@ -129,12 +134,15 @@ Add this server to your MCP configuration for Claude Desktop, Windsurf, or any o
       "args": ["path/to/twitterapi-mcp/src/main.py"],
       "env": {
         "TRANSPORT": "stdio",
-        "TWITTER_API_KEY": "your_twitterapi_io_key"
+        "TWITTER_API_KEY": "your_twitterapi_io_key",
+        "XQUIK_API_KEY": "your_xquik_api_key"
       }
     }
   }
 }
 ```
+
+Set either `TWITTER_API_KEY` or `XQUIK_API_KEY`. TwitterAPI.io is used first when both are present.
 
 ### Docker with Stdio Configuration
 ```json
@@ -145,15 +153,19 @@ Add this server to your MCP configuration for Claude Desktop, Windsurf, or any o
       "args": ["run", "--rm", "-i", 
                "-e", "TRANSPORT", 
                "-e", "TWITTER_API_KEY",
+               "-e", "XQUIK_API_KEY",
                "mcp/twitterapi-io"],
       "env": {
         "TRANSPORT": "stdio",
-        "TWITTER_API_KEY": "your_twitterapi_io_key"
+        "TWITTER_API_KEY": "your_twitterapi_io_key",
+        "XQUIK_API_KEY": "your_xquik_api_key"
       }
     }
   }
 }
 ```
+
+Set either `TWITTER_API_KEY` or `XQUIK_API_KEY`. TwitterAPI.io is used first when both are present.
 
 ## Usage Examples
 
